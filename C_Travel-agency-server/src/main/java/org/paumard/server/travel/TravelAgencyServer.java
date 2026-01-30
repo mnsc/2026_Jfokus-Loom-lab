@@ -109,7 +109,10 @@ public class TravelAgencyServer {
             var queryFlight = queriedFlightFrom(req);
             var destinationCity = queryFlight.to();
             // FIXME: Company for loop
-            try (var companyScope = StructuredTaskScope.<CompanyResponse>open()) {
+            try (var companyScope =
+                       StructuredTaskScope.<CompanyResponse, Void>open(
+                             StructuredTaskScope.Joiner.awaitAll()
+                       )) {
 
                 record CompanyTask(Company company, Subtask<CompanyResponse> task) {
                 }
