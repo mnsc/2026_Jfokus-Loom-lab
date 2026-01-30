@@ -59,7 +59,7 @@ public sealed interface CompanyServerResponse {
     record NoFlight(String message)
           implements CompanyServerResponse {
     }
-
+    
     record Error(String message)
           implements CompanyServerResponse {
     }
