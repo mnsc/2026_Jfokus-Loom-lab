@@ -4,7 +4,7 @@ import org.paumard.server.travel.model.weather.WeatherAgency;
 
 import java.util.Objects;
 
-public sealed interface WeatherResponse {
+public sealed interface WeatherResponse extends CompanyWeatherResponse {
 
     record Weather(WeatherAgency agency, String weather)
             implements WeatherResponse {
@@ -20,4 +20,7 @@ public sealed interface WeatherResponse {
             Objects.requireNonNull(agency);
         }
     }
+
+    record WeatherTimeout(String message)
+          implements WeatherResponse {}
 }
