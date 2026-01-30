@@ -1,5 +1,6 @@
 package org.paumard.server.weather.model;
 
+import io.helidon.http.Status;
 import io.helidon.webserver.http.Handler;
 import org.paumard.server.weather.WeatherServer;
 
@@ -27,10 +28,25 @@ public record WeatherAgency(String name, String tag, int average, int dispersion
     }
 
     public Handler handler() {
-        return (_, response) -> {
+        return (request, response) -> {
             WeatherServer.sleepFor(average, dispersion);
+            var licenceKeyOptional = request.headers().stream()
+                  .filter(header -> header.name().equalsIgnoreCase("WEATHER_AGENCY_LICENCE_KEY"))
+                  .map(header -> header.allValues().getFirst())
+                  .findFirst();
+
+            var payload = switch (licenceKeyOptional.orElse("No licence key found")) {
+                case "Universal Weather Servers Licence" -> Weather.randomFor(name);
+                case "No licence key found" -> "No licence key found";
+                default -> "Incorrect licence key";
+            };
+
             try {
-                response.send(Weather.randomFor(name));
+                switch (payload) {
+                    case String message -> response.status(Status.UNAUTHORIZED_401).send(message);
+                    case Weather weather -> response.status(Status.OK_200).send(weather);
+                    default -> response.status(Status.NOT_FOUND_404).send("You should not see this");
+                }
             } catch (UncheckedIOException e) {
                 IO.println("Sending the weather was interrupted for " + name);
             }

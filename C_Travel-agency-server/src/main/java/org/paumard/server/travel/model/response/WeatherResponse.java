@@ -14,6 +14,13 @@ public sealed interface WeatherResponse extends CompanyWeatherResponse {
         }
     }
 
+    record BadLicence(String message)
+          implements WeatherResponse {
+        public BadLicence {
+            Objects.requireNonNull(message);
+        }
+    }
+
     record NoWeather(WeatherAgency agency)
           implements WeatherResponse {
         public NoWeather {

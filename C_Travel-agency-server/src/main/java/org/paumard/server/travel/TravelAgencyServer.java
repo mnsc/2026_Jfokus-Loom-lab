@@ -39,6 +39,9 @@ import java.util.stream.Collectors;
 
 public class TravelAgencyServer {
 
+    public static ScopedValue<String> WEATHER_AGENCY_LICENCE_KEY =
+          ScopedValue.newInstance();
+
     public record TravelRequest(String from, String to) {
     }
 
@@ -81,14 +84,20 @@ public class TravelAgencyServer {
 
     static Callable<WeatherResponse>
     weatherQuery(ClientUri clientURI, WeatherAgency agency, City city) {
+        var licenceKey = WEATHER_AGENCY_LICENCE_KEY.isBound() ?
+              WEATHER_AGENCY_LICENCE_KEY.get() : "Unbound";
         return () -> {
             try (var response = WebClient.builder()
+                  .addHeader("WEATHER_AGENCY_LICENCE_KEY", licenceKey)
                   .baseUri(clientURI).build()
                   .post("/weather/" + agency.tag())
                   .submit(city)) {
                 if (response.status() == Status.OK_200) {
                     var weather = response.as(Weather.class);
                     return new WeatherResponse.Weather(agency, weather.weather());
+                } else if (response.status() == Status.UNAUTHORIZED_401) {
+                    var message = response.as(String.class);
+                    return new WeatherResponse.BadLicence(message);
                 } else {
                     return new WeatherResponse.NoWeather(agency);
                 }
@@ -108,7 +117,7 @@ public class TravelAgencyServer {
             }
         };
         try (var companyScope =
-                   StructuredTaskScope.open(
+                   StructuredTaskScope.<CompanyResponse, Void>open(
                          joiner,
                          configuration -> configuration.withTimeout(Duration.ofMillis(350))
                    )) {
@@ -188,9 +197,10 @@ public class TravelAgencyServer {
                 ) -> new TravelResponse.SimpleFlightWeather(
                       company, simpleFlight, price,
                       new Weather(agency.name(), weather));
-                case WeatherResponse.NoWeather _, WeatherResponse.WeatherTimeout _ ->
-                      new TravelResponse.SimpleFlightNoWeather(
-                            company, simpleFlight, price);
+                case WeatherResponse.NoWeather _,
+                     WeatherResponse.WeatherTimeout _,
+                     WeatherResponse.BadLicence _ -> new TravelResponse.SimpleFlightNoWeather(
+                      company, simpleFlight, price);
             };
             case CompanyResponse.PricedMultilegFlight(
                   Company company, Flight.MultilegFlight multilegFlight, int price
@@ -199,9 +209,10 @@ public class TravelAgencyServer {
                       new TravelResponse.MultilegFlightWeather(
                             company, multilegFlight, price,
                             new Weather(agency.name(), weather));
-                case WeatherResponse.NoWeather _, WeatherResponse.WeatherTimeout _ ->
-                      new TravelResponse.MultilegFlightNoWeather(
-                            company, multilegFlight, price);
+                case WeatherResponse.NoWeather _,
+                     WeatherResponse.WeatherTimeout _,
+                     WeatherResponse.BadLicence _ -> new TravelResponse.MultilegFlightNoWeather(
+                      company, multilegFlight, price);
             };
             case CompanyResponse.Failed error -> new TravelResponse.NoFlight(error.message());
         };
@@ -277,9 +288,11 @@ public class TravelAgencyServer {
             // FIXME: Company scope end
             // FIXME: weather agencies for loop
             // FIXME: Weather scope end
+
             var travelResponse =
-                  queryFlightAndWeatherServer(COMPANY_SERVER_URI, WEATHER_SERVER_URI,
-                        queryFlight, destinationCity);
+                  ScopedValue.where(WEATHER_AGENCY_LICENCE_KEY, "Universal Weather Servers Licence")
+                        .call(() -> queryFlightAndWeatherServer(COMPANY_SERVER_URI, WEATHER_SERVER_URI,
+                              queryFlight, destinationCity));
             res.status(Status.OK_200).send(travelResponse);
         });
         // FIXME: Handler end
