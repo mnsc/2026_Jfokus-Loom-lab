@@ -7,7 +7,7 @@ import java.util.Objects;
 public sealed interface WeatherResponse extends CompanyWeatherResponse {
 
     record Weather(WeatherAgency agency, String weather)
-            implements WeatherResponse {
+          implements WeatherResponse {
         public Weather {
             Objects.requireNonNull(agency);
             Objects.requireNonNull(weather);
@@ -15,12 +15,13 @@ public sealed interface WeatherResponse extends CompanyWeatherResponse {
     }
 
     record NoWeather(WeatherAgency agency)
-            implements WeatherResponse {
+          implements WeatherResponse {
         public NoWeather {
             Objects.requireNonNull(agency);
         }
     }
 
     record WeatherTimeout(String message)
-          implements WeatherResponse {}
+          implements WeatherResponse {
+    }
 }

@@ -27,10 +27,12 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.Properties;
 import java.util.concurrent.Callable;
 import java.util.concurrent.StructuredTaskScope;
+import java.util.concurrent.StructuredTaskScope.Joiner;
 import java.util.concurrent.StructuredTaskScope.Subtask;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -98,9 +100,17 @@ public class TravelAgencyServer {
     queryCompanyServer(ClientUri COMPANY_SERVER_URI, QueryFlight queryFlight)
           throws InterruptedException {
 
+        Joiner<CompanyResponse, Void> joiner = new Joiner() {
+            public void onTimeout() {
+            }
+            public Void result() {
+                return null;
+            }
+        };
         try (var companyScope =
                    StructuredTaskScope.open(
-                         StructuredTaskScope.Joiner.awaitAll()
+                         joiner,
+                         configuration -> configuration.withTimeout(Duration.ofMillis(350))
                    )) {
 
             record CompanyTask(Company company, Subtask<CompanyResponse> task) {
@@ -154,7 +164,7 @@ public class TravelAgencyServer {
           throws InterruptedException {
 
         try (var weatherScope = StructuredTaskScope.<WeatherResponse, WeatherResponse>open(
-              StructuredTaskScope.Joiner.anySuccessfulOrThrow())) {
+              Joiner.anySuccessfulOrThrow())) {
 
             WeatherAgencies.weatherAgencies()
                   .forEach(weatherAgency ->
@@ -213,7 +223,7 @@ public class TravelAgencyServer {
               };
 
         try (var travelScope = StructuredTaskScope.open(
-              StructuredTaskScope.Joiner.allUntil(subtaskPredicate)
+              Joiner.allUntil(subtaskPredicate)
         )) {
 
             // First submit your tasks as usual
