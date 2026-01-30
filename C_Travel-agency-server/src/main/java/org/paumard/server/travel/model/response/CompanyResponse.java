@@ -12,6 +12,7 @@ public sealed interface CompanyResponse {
     }
 
     sealed interface Failed extends CompanyResponse {
+        String message();
     }
 
     record PricedSimpleFlight(
@@ -44,6 +45,13 @@ public sealed interface CompanyResponse {
           implements Failed {
         public Error {
             Objects.requireNonNull(company);
+            Objects.requireNonNull(message);
+        }
+    }
+
+    record NoFlightFromAnyCompany(String message)
+          implements Failed {
+        public NoFlightFromAnyCompany {
             Objects.requireNonNull(message);
         }
     }
