@@ -81,74 +81,41 @@ public class TravelAgencyServer {
             var destinationCity = queryFlight.to();
 
             // FIXED: Company for loop
-            try (var companyScope = StructuredTaskScope.<CompanyResponse>open()) {
+            try (var companyScope = StructuredTaskScope.<CompanyResponse, Void>open(StructuredTaskScope.Joiner.awaitAll())) {
 
                 record CompanyTask(Company company, StructuredTaskScope.Subtask<CompanyResponse> task) {
                 }
 
-                var companySubtasks = Companies.companies()
-                        .stream()
-                        .map(company -> new CompanyTask(
-                                company,
-                                companyScope.fork(companyQuery(COMPANY_SERVER_URI, company, queryFlight))))
-                        .toList();
+                var companySubtasks = Companies.companies().stream().map(company -> new CompanyTask(company, companyScope.fork(companyQuery(COMPANY_SERVER_URI, company, queryFlight)))).toList();
 
                 companyScope.join();
 
-                var map = companySubtasks.stream()
-                        .collect(
-                                Collectors.partitioningBy(
-                                        e -> e.task().state() == StructuredTaskScope.Subtask.State.SUCCESS &&
-                                                e.task().get() instanceof CompanyResponse.Priced
-                                )
-                        );
-                var companyPricedTravels =
-                        map.get(true).stream()
-                                .map(CompanyTask::task)
-                                .map(StructuredTaskScope.Subtask::get)
-                                .map(CompanyResponse.Priced.class::cast)
-                                .toList();
-                var errorCompanies =
-                        map.get(false).stream()
-                                .map(CompanyTask::company)
-                                .toList();
+                var map = companySubtasks.stream().collect(Collectors.partitioningBy(e -> e.task().state() == StructuredTaskScope.Subtask.State.SUCCESS && e.task().get() instanceof CompanyResponse.Priced));
+                var companyPricedTravels = map.get(true).stream().map(CompanyTask::task).map(StructuredTaskScope.Subtask::get).map(CompanyResponse.Priced.class::cast).toList();
+                var errorCompanies = map.get(false).stream().map(CompanyTask::company).toList();
 
                 // FIXED: best flight
-                var bestFlightOpt = companyPricedTravels.stream()
-                        .min(Comparator.comparingInt(pt ->
-                                switch (pt) {
-                                    case CompanyResponse.PricedSimpleFlight(_, _, int price) -> price;
-                                    case CompanyResponse.PricedMultilegFlight(_, _, int price) -> price;
-                                }));
+                var bestFlightOpt = companyPricedTravels.stream().min(Comparator.comparingInt(pt -> switch (pt) {
+                    case CompanyResponse.PricedSimpleFlight(_, _, int price) -> price;
+                    case CompanyResponse.PricedMultilegFlight(_, _, int price) -> price;
+                }));
                 if (bestFlightOpt.isPresent()) {
                     var bestFlight = bestFlightOpt.orElseThrow();
-                    var weathers = new ArrayList<Weather>();
-                    var errorWeatherAgencies = new ArrayList<WeatherAgency>();
-                    // FIXME: weather agencies for loop
-                    for (var weatherAgency : WeatherAgencies.weatherAgencies()) {
-                        try (var response = WebClient.builder()
-                                .baseUri(WEATHER_SERVER_URI).build()
-                                .post("/weather/" + weatherAgency.tag())
-                                .submit(destinationCity);) {
-
-                            if (response.status() == Status.OK_200) {
-                                var weather = response.as(Weather.class);
-                                weathers.add(weather);
-                            } else {
-                                errorWeatherAgencies.add(weatherAgency);
-                            }
-                        }
-                    }
-                    if (!weathers.isEmpty()) {
-                        var weather = weathers.getFirst();
+                    // FIXED: weather agencies for loop
+                    try (var weatherScope = StructuredTaskScope.<Weather, Weather>open(StructuredTaskScope.Joiner.anySuccessfulOrThrow())) {
+                        WeatherAgencies.
+                                weatherAgencies().
+                                forEach(weatherAgency -> weatherScope.
+                                        fork(weatherQuery(WEATHER_SERVER_URI, weatherAgency, destinationCity)));
+                        var weather = weatherScope.join();
                         var pricedTravelWithWeather = new PricedTravelWithWeatherDTO(bestFlight, weather);
                         res.status(Status.OK_200).send(pricedTravelWithWeather);
-                    } else {
+
+                    } catch (InterruptedException _) {
                         var errorMessage = new WeatherErrorMessage("Weather not available");
                         var pricedTravelNoWeather = new PricedTravelNoWeatherDTO(bestFlight, errorMessage);
-                        res.status(Status.NOT_FOUND_404).send(pricedTravelNoWeather);
+                        res.status(Status.OK_200).send(pricedTravelNoWeather);
                     }
-                    // FIXME: Weather scope end
                 } else {
                     var errorMessage = new CompanyErrorMessage("No flight available", errorCompanies.toArray(Company[]::new));
                     res.status(Status.NOT_FOUND_404).send(errorMessage);
@@ -158,41 +125,37 @@ public class TravelAgencyServer {
         });
         // FIXME: Handler end
 
-        WebServer webServer = WebServer.builder()
-                .address(InetAddress.getLocalHost())
-                .host(TRAVEL_AGENCY_HOST).port(TRAVEL_AGENCY_PORT)
-                .addFeature(
-                        StaticContentFeature.builder()
-                                .addClasspath(b -> b.location("/static-content").welcome("index.html").context("/"))
-                                .build())
-                .routing(routingBuilder)
-                .mediaContext(MediaContext.builder()
-                        .mediaSupportsDiscoverServices(false)
-                        .addMediaSupport(JsonpSupport.create())
-                        .addMediaSupport(JsonbSupport.create(Config.empty()))
-                        .build())
-                .build();
+        WebServer webServer = WebServer.builder().address(InetAddress.getLocalHost()).host(TRAVEL_AGENCY_HOST).port(TRAVEL_AGENCY_PORT).addFeature(StaticContentFeature.builder().addClasspath(b -> b.location("/static-content").welcome("index.html").context("/")).build()).routing(routingBuilder).mediaContext(MediaContext.builder().mediaSupportsDiscoverServices(false).addMediaSupport(JsonpSupport.create()).addMediaSupport(JsonbSupport.create(Config.empty())).build()).build();
 
         webServer.start();
     }
 
+
+    static Callable<Weather> weatherQuery(ClientUri clientURI, WeatherAgency agency, City city) {
+        return () -> {
+            try (var response = WebClient.builder().baseUri(clientURI).build().post("/weather/" + agency.tag()).submit(city)) {
+                if (response.status() == Status.OK_200) {
+                    var weather = response.as(Weather.class);
+                    return weather;
+                } else {
+                    throw new IllegalStateException("No weather from " + agency.name());
+                }
+            }
+        };
+    }
+
     static Callable<CompanyResponse> companyQuery(ClientUri clientURI, Company company, QueryFlight flight) {
         return () -> {
-            try (var response = WebClient.builder()
-                    .baseUri(clientURI).build()
-                    .post("/company/" + company.tag())
-                    .submit(flight)) {
+            try (var response = WebClient.builder().baseUri(clientURI).build().post("/company/" + company.tag()).submit(flight)) {
 
                 var companyServerResponse = CompanyServerResponse.of(response);
                 return switch (companyServerResponse) {
                     case CompanyServerResponse.SimpleFlight(
                             Flight.SimpleFlight simpleFlight, int price
-                    ) -> new CompanyResponse.PricedSimpleFlight(
-                            company, simpleFlight, price);
+                    ) -> new CompanyResponse.PricedSimpleFlight(company, simpleFlight, price);
                     case CompanyServerResponse.MultilegFlight(
                             Flight.MultilegFlight multilegFlight, int price
-                    ) -> new CompanyResponse.PricedMultilegFlight(
-                            company, multilegFlight, price);
+                    ) -> new CompanyResponse.PricedMultilegFlight(company, multilegFlight, price);
                     case CompanyServerResponse.NoFlight(String message) ->
                             new CompanyResponse.NoFlight(company, message);
                     case CompanyServerResponse.Error(String message) -> new CompanyResponse.Error(company, message);
@@ -205,10 +168,7 @@ public class TravelAgencyServer {
     private static ClientUri createCompanyServerURI(Properties properties) {
         var COMPANY_SERVER_HOST = properties.getProperty("companies.host");
         var COMPANY_SERVER_PORT = Integer.parseInt(properties.getProperty("companies.port"));
-        var companyServerUriInfo = UriInfo.builder()
-                .host(COMPANY_SERVER_HOST)
-                .port(COMPANY_SERVER_PORT)
-                .build();
+        var companyServerUriInfo = UriInfo.builder().host(COMPANY_SERVER_HOST).port(COMPANY_SERVER_PORT).build();
         var COMPANY_SERVER_URI = ClientUri.create(companyServerUriInfo);
         return COMPANY_SERVER_URI;
     }
@@ -216,10 +176,7 @@ public class TravelAgencyServer {
     private static ClientUri createWeatherServerURI(Properties properties) {
         var WEATHER_SERVER_HOST = properties.getProperty("weather-agencies.host");
         var WEATHER_SERVER_PORT = Integer.parseInt(properties.getProperty("weather-agencies.port"));
-        var weatherServerUriInfo = UriInfo.builder()
-                .host(WEATHER_SERVER_HOST)
-                .port(WEATHER_SERVER_PORT)
-                .build();
+        var weatherServerUriInfo = UriInfo.builder().host(WEATHER_SERVER_HOST).port(WEATHER_SERVER_PORT).build();
         var WEATHER_SERVER_URI = ClientUri.create(weatherServerUriInfo);
         return WEATHER_SERVER_URI;
     }
