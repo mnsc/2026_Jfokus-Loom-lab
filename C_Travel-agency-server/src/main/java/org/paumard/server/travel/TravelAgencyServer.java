@@ -16,23 +16,20 @@ import org.paumard.server.travel.model.city.Cities;
 import org.paumard.server.travel.model.city.City;
 import org.paumard.server.travel.model.company.Companies;
 import org.paumard.server.travel.model.company.Company;
-import org.paumard.server.travel.model.company.exception.CompanyErrorMessage;
-import org.paumard.server.travel.model.dto.PricedTravelNoWeatherDTO;
-import org.paumard.server.travel.model.dto.PricedTravelWithWeatherDTO;
 import org.paumard.server.travel.model.flight.travel.Flight;
 import org.paumard.server.travel.model.response.CompanyServerResponse;
 import org.paumard.server.travel.model.response.CompanyResponse;
+import org.paumard.server.travel.model.response.TravelResponse;
+import org.paumard.server.travel.model.response.WeatherResponse;
 import org.paumard.server.travel.model.weather.Weather;
 import org.paumard.server.travel.model.weather.WeatherAgencies;
 import org.paumard.server.travel.model.weather.WeatherAgency;
-import org.paumard.server.travel.model.weather.exception.WeatherErrorMessage;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Properties;
 import java.util.concurrent.Callable;
@@ -80,50 +77,18 @@ public class TravelAgencyServer {
             var queryFlight = queriedFlightFrom(req);
             var destinationCity = queryFlight.to();
 
-            // FIXED: Company for loop
-            try (var companyScope = StructuredTaskScope.<CompanyResponse, Void>open(StructuredTaskScope.Joiner.awaitAll())) {
+            var companyResponse = queryCompanyServer(COMPANY_SERVER_URI, queryFlight);
 
-                record CompanyTask(Company company, StructuredTaskScope.Subtask<CompanyResponse> task) {
-                }
 
-                var companySubtasks = Companies.companies().stream().map(company -> new CompanyTask(company, companyScope.fork(companyQuery(COMPANY_SERVER_URI, company, queryFlight)))).toList();
+            var weatherResponse = queryWeatherServer(WEATHER_SERVER_URI, destinationCity);
 
-                companyScope.join();
+            var travelResponse = buildResponse(companyResponse, weatherResponse);
 
-                var map = companySubtasks.stream().collect(Collectors.partitioningBy(e -> e.task().state() == StructuredTaskScope.Subtask.State.SUCCESS && e.task().get() instanceof CompanyResponse.Priced));
-                var companyPricedTravels = map.get(true).stream().map(CompanyTask::task).map(StructuredTaskScope.Subtask::get).map(CompanyResponse.Priced.class::cast).toList();
-                var errorCompanies = map.get(false).stream().map(CompanyTask::company).toList();
+            res.status(Status.OK_200).
 
-                // FIXED: best flight
-                var bestFlightOpt = companyPricedTravels.stream().min(Comparator.comparingInt(pt -> switch (pt) {
-                    case CompanyResponse.PricedSimpleFlight(_, _, int price) -> price;
-                    case CompanyResponse.PricedMultilegFlight(_, _, int price) -> price;
-                }));
-                if (bestFlightOpt.isPresent()) {
-                    var bestFlight = bestFlightOpt.orElseThrow();
-                    // FIXED: weather agencies for loop
-                    try (var weatherScope = StructuredTaskScope.<Weather, Weather>open(StructuredTaskScope.Joiner.anySuccessfulOrThrow())) {
-                        WeatherAgencies.
-                                weatherAgencies().
-                                forEach(weatherAgency -> weatherScope.
-                                        fork(weatherQuery(WEATHER_SERVER_URI, weatherAgency, destinationCity)));
-                        var weather = weatherScope.join();
-                        var pricedTravelWithWeather = new PricedTravelWithWeatherDTO(bestFlight, weather);
-                        res.status(Status.OK_200).send(pricedTravelWithWeather);
-
-                    } catch (InterruptedException _) {
-                        var errorMessage = new WeatherErrorMessage("Weather not available");
-                        var pricedTravelNoWeather = new PricedTravelNoWeatherDTO(bestFlight, errorMessage);
-                        res.status(Status.OK_200).send(pricedTravelNoWeather);
-                    }
-                } else {
-                    var errorMessage = new CompanyErrorMessage("No flight available", errorCompanies.toArray(Company[]::new));
-                    res.status(Status.NOT_FOUND_404).send(errorMessage);
-                }
-            }
-            // FIXME: Company scope end
+                    send(travelResponse);
         });
-        // FIXME: Handler end
+
 
         WebServer webServer = WebServer.builder().address(InetAddress.getLocalHost()).host(TRAVEL_AGENCY_HOST).port(TRAVEL_AGENCY_PORT).addFeature(StaticContentFeature.builder().addClasspath(b -> b.location("/static-content").welcome("index.html").context("/")).build()).routing(routingBuilder).mediaContext(MediaContext.builder().mediaSupportsDiscoverServices(false).addMediaSupport(JsonpSupport.create()).addMediaSupport(JsonbSupport.create(Config.empty())).build()).build();
 
@@ -131,14 +96,88 @@ public class TravelAgencyServer {
     }
 
 
-    static Callable<Weather> weatherQuery(ClientUri clientURI, WeatherAgency agency, City city) {
+    static CompanyResponse queryCompanyServer(ClientUri COMPANY_SERVER_URI, QueryFlight queryFlight) {
+
+        try (var companyScope = StructuredTaskScope.<CompanyResponse, Void>open(StructuredTaskScope.Joiner.awaitAll())) {
+            record CompanyTask(Company company, StructuredTaskScope.Subtask<CompanyResponse> task) {
+            }
+
+            var companySubtasks = Companies.companies().stream().map(company -> new CompanyTask(company, companyScope.fork(companyQuery(COMPANY_SERVER_URI, company, queryFlight)))).toList();
+
+            companyScope.join();
+
+
+            var map = companySubtasks.stream().collect(Collectors.partitioningBy(e -> e.task().state() == StructuredTaskScope.Subtask.State.SUCCESS && e.task().get() instanceof CompanyResponse.Priced));
+            var companyPricedTravels = map.get(true).stream().map(CompanyTask::task).map(StructuredTaskScope.Subtask::get).map(CompanyResponse.Priced.class::cast).toList();
+
+            var bestFlightOpt = companyPricedTravels.stream().min(Comparator.comparingInt(pt -> switch (pt) {
+                case CompanyResponse.PricedSimpleFlight(_, _, int price) -> price;
+                case CompanyResponse.PricedMultilegFlight(_, _, int price) -> price;
+            }));
+            if (bestFlightOpt.isPresent()) {
+                return bestFlightOpt.orElseThrow();
+            } else {
+                return new CompanyResponse.NoFlightFromAnyCompany("No Flight found");
+            }
+        } catch (InterruptedException e) {
+            return new CompanyResponse.NoFlightFromAnyCompany("Process interrupted: " + e.getMessage());
+        }
+    }
+
+    static TravelResponse
+    buildResponse(CompanyResponse companyResponse, WeatherResponse weatherResponse) {
+        return switch (companyResponse) {
+            case CompanyResponse.PricedSimpleFlight(
+                    Company company, Flight.SimpleFlight simpleFlight, int price
+            ) -> switch (weatherResponse) {
+                case WeatherResponse.Weather(
+                        WeatherAgency agency, String weather
+                ) -> new TravelResponse.SimpleFlightWeather(
+                        company, simpleFlight, price,
+                        new Weather(agency.name(), weather));
+                case WeatherResponse.NoWeather _ -> new TravelResponse.SimpleFlightNoWeather(
+                        company, simpleFlight, price);
+            };
+            case CompanyResponse.PricedMultilegFlight(
+                    Company company, Flight.MultilegFlight multilegFlight, int price
+            ) -> switch (weatherResponse) {
+                case WeatherResponse.Weather(WeatherAgency agency, String weather) ->
+                        new TravelResponse.MultilegFlightWeather(
+                                company, multilegFlight, price,
+                                new Weather(agency.name(), weather));
+                case WeatherResponse.NoWeather _ -> new TravelResponse.MultilegFlightNoWeather(
+                        company, multilegFlight, price);
+            };
+            case CompanyResponse.Failed error -> new TravelResponse.NoFlight(error.message());
+        };
+    }
+
+    static WeatherResponse     queryWeatherServer(ClientUri WEATHER_SERVER_URI, City destinationCity)
+            throws InterruptedException {
+        try (var weatherScope = StructuredTaskScope.<WeatherResponse, WeatherResponse>open(
+                StructuredTaskScope.Joiner.anySuccessfulOrThrow())) {
+
+            WeatherAgencies.weatherAgencies()
+                    .forEach(weatherAgency ->
+                            weatherScope.fork(
+                                    weatherQuery(WEATHER_SERVER_URI, weatherAgency, destinationCity)));
+            var weatherResponse = weatherScope.join();
+            return weatherResponse;
+        }
+    }
+
+    static Callable<WeatherResponse>
+    weatherQuery(ClientUri clientURI, WeatherAgency agency, City city) {
         return () -> {
-            try (var response = WebClient.builder().baseUri(clientURI).build().post("/weather/" + agency.tag()).submit(city)) {
+            try (var response = WebClient.builder()
+                    .baseUri(clientURI).build()
+                    .post("/weather/" + agency.tag())
+                    .submit(city)) {
                 if (response.status() == Status.OK_200) {
                     var weather = response.as(Weather.class);
-                    return weather;
+                    return new WeatherResponse.Weather(agency, weather.weather());
                 } else {
-                    throw new IllegalStateException("No weather from " + agency.name());
+                    return new WeatherResponse.NoWeather(agency);
                 }
             }
         };
