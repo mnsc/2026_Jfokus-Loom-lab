@@ -74,7 +74,7 @@ public class TravelAgencyServer {
 
         // FIXME: Start of the spaghetti code
         routingBuilder.post("/travel", (req, res) -> {
-            // FIXME: Extracting the requested flight
+            // FIXED: Extracting the requested flight
             var queryFlight = queriedFlightFrom(req);
             var destinationCity = queryFlight.to();
 
@@ -90,7 +90,7 @@ public class TravelAgencyServer {
                     case CompanyResponse.Failed _ -> errorCompanies.add(company);
                 }
             }
-            // FIXME: best flight
+            // FIXED: best flight
             var bestFlightOpt = companyPricedTravels.stream()
                     .min(Comparator.comparingInt(pt ->
                             switch (pt) {
