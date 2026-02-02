@@ -5,7 +5,7 @@ import org.paumard.server.travel.model.flight.Flight;
 
 import java.util.Objects;
 
-public sealed interface CompanyResponse {
+public sealed interface CompanyResponse extends CompanyWeatherResponse {
     sealed interface Priced extends CompanyResponse {
     }
 

@@ -17,10 +17,7 @@ import org.paumard.server.travel.model.city.City;
 import org.paumard.server.travel.model.company.Companies;
 import org.paumard.server.travel.model.company.Company;
 import org.paumard.server.travel.model.flight.Flight;
-import org.paumard.server.travel.model.response.CompanyServerResponse;
-import org.paumard.server.travel.model.response.CompanyResponse;
-import org.paumard.server.travel.model.response.TravelResponse;
-import org.paumard.server.travel.model.response.WeatherResponse;
+import org.paumard.server.travel.model.response.*;
 import org.paumard.server.travel.model.weather.Weather;
 import org.paumard.server.travel.model.weather.WeatherAgencies;
 import org.paumard.server.travel.model.weather.WeatherAgency;
@@ -30,10 +27,12 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.Properties;
 import java.util.concurrent.Callable;
 import java.util.concurrent.StructuredTaskScope;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 public class TravelAgencyServer {
@@ -86,25 +85,47 @@ public class TravelAgencyServer {
     }
 
     static TravelResponse queryFlightAndWeatherServer(ClientUri COMPANY_SERVER_URI, ClientUri WEATHER_SERVER_URI, TravelAgencyServer.QueryFlight queryFlight, City destinationCity) throws InterruptedException {
+        Predicate<StructuredTaskScope.Subtask<CompanyWeatherResponse>> subtaskPredicate =
+                subtask -> switch (subtask.state()) {
+                    case SUCCESS -> switch (subtask.get()) {
+                        case CompanyResponse _ -> true; // cancels the scope
+                        case WeatherResponse _ -> false;
+                    };
+                    case FAILED -> throw new IllegalStateException("Got a subtask in FAILED state");
+                    case UNAVAILABLE -> throw new IllegalStateException("Got a subtask in UNAVAILABLE state");
+                };
 
-        try (var travelScope = StructuredTaskScope.open()) {
+        try (var travelScope = StructuredTaskScope.open(StructuredTaskScope.Joiner.allUntil(subtaskPredicate))) {
 
             var companyResponseSubTask = travelScope.fork(() -> queryCompanyServer(COMPANY_SERVER_URI, queryFlight));
-            var weatherResponseSubTask = travelScope.fork(() -> queryWeatherServer(WEATHER_SERVER_URI, destinationCity));
+            StructuredTaskScope.Subtask<WeatherResponse> weatherResponseSubTask = travelScope.fork(() -> queryWeatherServer(WEATHER_SERVER_URI, destinationCity));
 
             travelScope.join();
 
             var companyResponse = companyResponseSubTask.get();
-            var weatherResponse = weatherResponseSubTask.get();
+            var weatherResponse = switch (weatherResponseSubTask.state()) {
+                case SUCCESS -> weatherResponseSubTask.get();
+                case UNAVAILABLE -> new WeatherResponse.WeatherTimeout("Weather forecast took too long");
+                case FAILED -> throw new IllegalStateException("Got a weather subtask in FAILED state");
+            };
 
-            var travelResponse = buildResponse(companyResponse, weatherResponse);
-            return travelResponse;
+            return buildResponse(companyResponse, weatherResponse);
         }
     }
 
     static CompanyResponse queryCompanyServer(ClientUri COMPANY_SERVER_URI, QueryFlight queryFlight) {
+        StructuredTaskScope.Joiner<CompanyResponse, Void> joiner = new StructuredTaskScope.Joiner<CompanyResponse, Void>() {
+            public void onTimeout() {
+            }
 
-        try (var companyScope = StructuredTaskScope.<CompanyResponse, Void>open(StructuredTaskScope.Joiner.awaitAll())) {
+            public Void result() {
+                return null;
+            }
+        };
+        try (var companyScope = StructuredTaskScope.<CompanyResponse, Void>open(
+                joiner,
+                configuration -> configuration.withTimeout(Duration.ofMillis(350))
+        )) {
             record CompanyTask(Company company, StructuredTaskScope.Subtask<CompanyResponse> task) {
             }
 
@@ -139,7 +160,8 @@ public class TravelAgencyServer {
                         WeatherAgency agency, String weather
                 ) ->
                         new TravelResponse.SimpleFlightWeather(company, simpleFlight, price, new Weather(agency.name(), weather));
-                case WeatherResponse.NoWeather _ ->
+                case WeatherResponse.NoWeather _,
+                     WeatherResponse.WeatherTimeout _->
                         new TravelResponse.SimpleFlightNoWeather(company, simpleFlight, price);
             };
             case CompanyResponse.PricedMultilegFlight(
@@ -147,7 +169,8 @@ public class TravelAgencyServer {
             ) -> switch (weatherResponse) {
                 case WeatherResponse.Weather(WeatherAgency agency, String weather) ->
                         new TravelResponse.MultilegFlightWeather(company, multilegFlight, price, new Weather(agency.name(), weather));
-                case WeatherResponse.NoWeather _ ->
+                case WeatherResponse.NoWeather _,
+                     WeatherResponse.WeatherTimeout _->
                         new TravelResponse.MultilegFlightNoWeather(company, multilegFlight, price);
             };
             case CompanyResponse.Failed error -> new TravelResponse.NoFlight(error.message());
@@ -157,9 +180,12 @@ public class TravelAgencyServer {
     static WeatherResponse queryWeatherServer(ClientUri WEATHER_SERVER_URI, City destinationCity) throws InterruptedException {
         try (var weatherScope = StructuredTaskScope.<WeatherResponse, WeatherResponse>open(StructuredTaskScope.Joiner.anySuccessfulOrThrow())) {
 
-            WeatherAgencies.weatherAgencies().forEach(weatherAgency -> weatherScope.fork(weatherQuery(WEATHER_SERVER_URI, weatherAgency, destinationCity)));
-            var weatherResponse = weatherScope.join();
-            return weatherResponse;
+            WeatherAgencies.weatherAgencies()
+                    .forEach(
+                            weatherAgency -> weatherScope.fork(
+                                    weatherQuery(WEATHER_SERVER_URI, weatherAgency, destinationCity)
+                            ));
+            return weatherScope.join();
         }
     }
 
