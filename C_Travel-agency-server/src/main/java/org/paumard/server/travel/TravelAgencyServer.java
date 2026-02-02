@@ -36,6 +36,10 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 public class TravelAgencyServer {
+
+    public static ScopedValue<String> WEATHER_AGENCY_LICENCE_KEY =
+            ScopedValue.newInstance();
+
     public record TravelRequest(String from, String to) {
     }
 
@@ -75,8 +79,11 @@ public class TravelAgencyServer {
             var queryFlight = queriedFlightFrom(req);
             var destinationCity = queryFlight.to();
 
-            var travelResponse = queryFlightAndWeatherServer(COMPANY_SERVER_URI, WEATHER_SERVER_URI, queryFlight, destinationCity);
-
+            var travelResponse = ScopedValue
+                    .where(WEATHER_AGENCY_LICENCE_KEY, "Universal Weather Servers Licence")
+                    .call(
+                            () -> queryFlightAndWeatherServer(COMPANY_SERVER_URI, WEATHER_SERVER_URI, queryFlight, destinationCity)
+                    );
             res.status(Status.OK_200).send(travelResponse);
         });
 
@@ -161,7 +168,8 @@ public class TravelAgencyServer {
                 ) ->
                         new TravelResponse.SimpleFlightWeather(company, simpleFlight, price, new Weather(agency.name(), weather));
                 case WeatherResponse.NoWeather _,
-                     WeatherResponse.WeatherTimeout _->
+                     WeatherResponse.WeatherTimeout _,
+                     WeatherResponse.BadLicence _->
                         new TravelResponse.SimpleFlightNoWeather(company, simpleFlight, price);
             };
             case CompanyResponse.PricedMultilegFlight(
@@ -170,7 +178,8 @@ public class TravelAgencyServer {
                 case WeatherResponse.Weather(WeatherAgency agency, String weather) ->
                         new TravelResponse.MultilegFlightWeather(company, multilegFlight, price, new Weather(agency.name(), weather));
                 case WeatherResponse.NoWeather _,
-                     WeatherResponse.WeatherTimeout _->
+                     WeatherResponse.WeatherTimeout _,
+                     WeatherResponse.BadLicence _->
                         new TravelResponse.MultilegFlightNoWeather(company, multilegFlight, price);
             };
             case CompanyResponse.Failed error -> new TravelResponse.NoFlight(error.message());
@@ -190,11 +199,20 @@ public class TravelAgencyServer {
     }
 
     static Callable<WeatherResponse> weatherQuery(ClientUri clientURI, WeatherAgency agency, City city) {
+        var licenceKey = WEATHER_AGENCY_LICENCE_KEY.isBound() ?
+                WEATHER_AGENCY_LICENCE_KEY.get() : "Unbound";
         return () -> {
-            try (var response = WebClient.builder().baseUri(clientURI).build().post("/weather/" + agency.tag()).submit(city)) {
+            try (var response = WebClient.builder()
+                    .addHeader("WEATHER_AGENCY_LICENCE_KEY", licenceKey)
+                    .baseUri(clientURI).build()
+                    .post("/weather/" + agency.tag())
+                    .submit(city)) {
                 if (response.status() == Status.OK_200) {
                     var weather = response.as(Weather.class);
                     return new WeatherResponse.Weather(agency, weather.weather());
+                } else if (response.status() == Status.UNAUTHORIZED_401) {
+                    var message = response.as(String.class);
+                    return new WeatherResponse.BadLicence(message);
                 } else {
                     return new WeatherResponse.NoWeather(agency);
                 }
