@@ -1,7 +1,7 @@
 package org.paumard.server.travel.model.response;
 
 import org.paumard.server.travel.model.company.Company;
-import org.paumard.server.travel.model.flight.travel.Flight;
+import org.paumard.server.travel.model.flight.Flight;
 
 import java.util.Objects;
 

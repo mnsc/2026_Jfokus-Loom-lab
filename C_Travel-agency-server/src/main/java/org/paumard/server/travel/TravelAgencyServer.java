@@ -16,7 +16,7 @@ import org.paumard.server.travel.model.city.Cities;
 import org.paumard.server.travel.model.city.City;
 import org.paumard.server.travel.model.company.Companies;
 import org.paumard.server.travel.model.company.Company;
-import org.paumard.server.travel.model.flight.travel.Flight;
+import org.paumard.server.travel.model.flight.Flight;
 import org.paumard.server.travel.model.response.CompanyServerResponse;
 import org.paumard.server.travel.model.response.CompanyResponse;
 import org.paumard.server.travel.model.response.TravelResponse;
@@ -124,55 +124,42 @@ public class TravelAgencyServer {
         }
     }
 
-    static TravelResponse
-    buildResponse(CompanyResponse companyResponse, WeatherResponse weatherResponse) {
+    static TravelResponse buildResponse(CompanyResponse companyResponse, WeatherResponse weatherResponse) {
         return switch (companyResponse) {
             case CompanyResponse.PricedSimpleFlight(
                     Company company, Flight.SimpleFlight simpleFlight, int price
             ) -> switch (weatherResponse) {
                 case WeatherResponse.Weather(
                         WeatherAgency agency, String weather
-                ) -> new TravelResponse.SimpleFlightWeather(
-                        company, simpleFlight, price,
-                        new Weather(agency.name(), weather));
-                case WeatherResponse.NoWeather _ -> new TravelResponse.SimpleFlightNoWeather(
-                        company, simpleFlight, price);
+                ) ->
+                        new TravelResponse.SimpleFlightWeather(company, simpleFlight, price, new Weather(agency.name(), weather));
+                case WeatherResponse.NoWeather _ ->
+                        new TravelResponse.SimpleFlightNoWeather(company, simpleFlight, price);
             };
             case CompanyResponse.PricedMultilegFlight(
                     Company company, Flight.MultilegFlight multilegFlight, int price
             ) -> switch (weatherResponse) {
                 case WeatherResponse.Weather(WeatherAgency agency, String weather) ->
-                        new TravelResponse.MultilegFlightWeather(
-                                company, multilegFlight, price,
-                                new Weather(agency.name(), weather));
-                case WeatherResponse.NoWeather _ -> new TravelResponse.MultilegFlightNoWeather(
-                        company, multilegFlight, price);
+                        new TravelResponse.MultilegFlightWeather(company, multilegFlight, price, new Weather(agency.name(), weather));
+                case WeatherResponse.NoWeather _ ->
+                        new TravelResponse.MultilegFlightNoWeather(company, multilegFlight, price);
             };
             case CompanyResponse.Failed error -> new TravelResponse.NoFlight(error.message());
         };
     }
 
-    static WeatherResponse     queryWeatherServer(ClientUri WEATHER_SERVER_URI, City destinationCity)
-            throws InterruptedException {
-        try (var weatherScope = StructuredTaskScope.<WeatherResponse, WeatherResponse>open(
-                StructuredTaskScope.Joiner.anySuccessfulOrThrow())) {
+    static WeatherResponse queryWeatherServer(ClientUri WEATHER_SERVER_URI, City destinationCity) throws InterruptedException {
+        try (var weatherScope = StructuredTaskScope.<WeatherResponse, WeatherResponse>open(StructuredTaskScope.Joiner.anySuccessfulOrThrow())) {
 
-            WeatherAgencies.weatherAgencies()
-                    .forEach(weatherAgency ->
-                            weatherScope.fork(
-                                    weatherQuery(WEATHER_SERVER_URI, weatherAgency, destinationCity)));
+            WeatherAgencies.weatherAgencies().forEach(weatherAgency -> weatherScope.fork(weatherQuery(WEATHER_SERVER_URI, weatherAgency, destinationCity)));
             var weatherResponse = weatherScope.join();
             return weatherResponse;
         }
     }
 
-    static Callable<WeatherResponse>
-    weatherQuery(ClientUri clientURI, WeatherAgency agency, City city) {
+    static Callable<WeatherResponse> weatherQuery(ClientUri clientURI, WeatherAgency agency, City city) {
         return () -> {
-            try (var response = WebClient.builder()
-                    .baseUri(clientURI).build()
-                    .post("/weather/" + agency.tag())
-                    .submit(city)) {
+            try (var response = WebClient.builder().baseUri(clientURI).build().post("/weather/" + agency.tag()).submit(city)) {
                 if (response.status() == Status.OK_200) {
                     var weather = response.as(Weather.class);
                     return new WeatherResponse.Weather(agency, weather.weather());

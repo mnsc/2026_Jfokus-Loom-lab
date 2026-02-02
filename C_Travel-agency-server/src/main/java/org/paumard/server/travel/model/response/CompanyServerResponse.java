@@ -4,7 +4,7 @@ import io.helidon.http.Status;
 import io.helidon.webclient.api.HttpClientResponse;
 import jakarta.json.Json;
 import jakarta.json.JsonObject;
-import org.paumard.server.travel.model.flight.travel.Flight;
+import org.paumard.server.travel.model.flight.Flight;
 
 import java.util.Objects;
 

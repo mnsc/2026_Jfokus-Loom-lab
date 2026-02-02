@@ -1,4 +1,4 @@
-package org.paumard.server.travel.model.flight.travel;
+package org.paumard.server.travel.model.flight;
 
 import org.paumard.server.travel.model.city.Cities;
 import org.paumard.server.travel.model.city.City;
