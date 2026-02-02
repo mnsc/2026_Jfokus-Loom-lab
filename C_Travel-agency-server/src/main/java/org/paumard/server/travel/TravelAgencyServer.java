@@ -71,30 +71,36 @@ public class TravelAgencyServer {
 
         Cities.registerCities(routingBuilder);
 
-        // FIXME: Start of the spaghetti code
         routingBuilder.post("/travel", (req, res) -> {
-            // FIXED: Extracting the requested flight
+
             var queryFlight = queriedFlightFrom(req);
             var destinationCity = queryFlight.to();
 
-            var companyResponse = queryCompanyServer(COMPANY_SERVER_URI, queryFlight);
+            var travelResponse = queryFlightAndWeatherServer(COMPANY_SERVER_URI, WEATHER_SERVER_URI, queryFlight, destinationCity);
 
-
-            var weatherResponse = queryWeatherServer(WEATHER_SERVER_URI, destinationCity);
-
-            var travelResponse = buildResponse(companyResponse, weatherResponse);
-
-            res.status(Status.OK_200).
-
-                    send(travelResponse);
+            res.status(Status.OK_200).send(travelResponse);
         });
 
-
         WebServer webServer = WebServer.builder().address(InetAddress.getLocalHost()).host(TRAVEL_AGENCY_HOST).port(TRAVEL_AGENCY_PORT).addFeature(StaticContentFeature.builder().addClasspath(b -> b.location("/static-content").welcome("index.html").context("/")).build()).routing(routingBuilder).mediaContext(MediaContext.builder().mediaSupportsDiscoverServices(false).addMediaSupport(JsonpSupport.create()).addMediaSupport(JsonbSupport.create(Config.empty())).build()).build();
-
         webServer.start();
     }
 
+    static TravelResponse queryFlightAndWeatherServer(ClientUri COMPANY_SERVER_URI, ClientUri WEATHER_SERVER_URI, TravelAgencyServer.QueryFlight queryFlight, City destinationCity) throws InterruptedException {
+
+        try (var travelScope = StructuredTaskScope.open()) {
+
+            var companyResponseSubTask = travelScope.fork(() -> queryCompanyServer(COMPANY_SERVER_URI, queryFlight));
+            var weatherResponseSubTask = travelScope.fork(() -> queryWeatherServer(WEATHER_SERVER_URI, destinationCity));
+
+            travelScope.join();
+
+            var companyResponse = companyResponseSubTask.get();
+            var weatherResponse = weatherResponseSubTask.get();
+
+            var travelResponse = buildResponse(companyResponse, weatherResponse);
+            return travelResponse;
+        }
+    }
 
     static CompanyResponse queryCompanyServer(ClientUri COMPANY_SERVER_URI, QueryFlight queryFlight) {
 
