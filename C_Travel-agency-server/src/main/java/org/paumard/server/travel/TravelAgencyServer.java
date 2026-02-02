@@ -68,9 +68,7 @@ public class TravelAgencyServer {
 
         var routingBuilder = HttpRouting.builder();
 
-        routingBuilder.get("/whoami", (req, res) -> {
-            res.send("Current thread: " + Thread.currentThread());
-        });
+        routingBuilder.get("/whoami", (_, res) -> res.send("Current thread: " + Thread.currentThread()));
 
         Cities.registerCities(routingBuilder);
 
@@ -129,7 +127,7 @@ public class TravelAgencyServer {
                 return null;
             }
         };
-        try (var companyScope = StructuredTaskScope.<CompanyResponse, Void>open(
+        try (var companyScope = StructuredTaskScope.open(
                 joiner,
                 configuration -> configuration.withTimeout(Duration.ofMillis(350))
         )) {
@@ -245,16 +243,14 @@ public class TravelAgencyServer {
         var COMPANY_SERVER_HOST = properties.getProperty("companies.host");
         var COMPANY_SERVER_PORT = Integer.parseInt(properties.getProperty("companies.port"));
         var companyServerUriInfo = UriInfo.builder().host(COMPANY_SERVER_HOST).port(COMPANY_SERVER_PORT).build();
-        var COMPANY_SERVER_URI = ClientUri.create(companyServerUriInfo);
-        return COMPANY_SERVER_URI;
+        return ClientUri.create(companyServerUriInfo);
     }
 
     private static ClientUri createWeatherServerURI(Properties properties) {
         var WEATHER_SERVER_HOST = properties.getProperty("weather-agencies.host");
         var WEATHER_SERVER_PORT = Integer.parseInt(properties.getProperty("weather-agencies.port"));
         var weatherServerUriInfo = UriInfo.builder().host(WEATHER_SERVER_HOST).port(WEATHER_SERVER_PORT).build();
-        var WEATHER_SERVER_URI = ClientUri.create(weatherServerUriInfo);
-        return WEATHER_SERVER_URI;
+        return ClientUri.create(weatherServerUriInfo);
     }
 
     private static Properties readPropertiesFrom(String fileName) {
